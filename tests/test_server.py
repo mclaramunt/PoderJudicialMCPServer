@@ -1,4 +1,5 @@
 import asyncio
+from io import BytesIO
 
 import server
 
@@ -35,6 +36,53 @@ def test_retrieve_judgment_text_writes_nothing_to_stdout(monkeypatch, capsys):
     assert server.retrieve_judgment_text("abc") == LONG_TEXT
     assert server.get_judgment_text("abc") == LONG_TEXT
     assert capsys.readouterr().out == ""
+
+
+def _synthetic_pdf():
+    """Build a one-page PDF without adding a fixture or a dependency."""
+    lines = [b"Synthetic PDF for the in-memory extraction regression test."] * 3
+    stream = (
+        b"BT /F1 12 Tf 14 TL 72 720 Td "
+        + b" T* ".join(b"(" + line + b") Tj" for line in lines)
+        + b" ET\n"
+    )
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        (
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+            b"/Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>"
+        ),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        b"<< /Length %d >>\nstream\n" % len(stream) + stream + b"endstream",
+    ]
+    pdf = bytearray(b"%PDF-1.4\n")
+    offsets = []
+    for index, obj in enumerate(objects, start=1):
+        offsets.append(len(pdf))
+        pdf += b"%d 0 obj\n" % index + obj + b"\nendobj\n"
+    xref_offset = len(pdf)
+    pdf += b"xref\n0 6\n0000000000 65535 f \n"
+    for offset in offsets:
+        pdf += b"%010d 00000 n \n" % offset
+    pdf += b"trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % xref_offset
+    return bytes(pdf)
+
+
+def test_retrieve_judgment_text_extracts_synthetic_pdf_without_a_file(monkeypatch):
+    response = FakePdfResponse()
+    response.content = _synthetic_pdf()
+    monkeypatch.setattr(server.requests, "get", lambda url: response)
+    extract = server.extract_text
+
+    def extract_stream(pdf):
+        # Fail even on platforms that allow reopening a named temporary file.
+        assert isinstance(pdf, BytesIO)
+        return extract(pdf)
+
+    monkeypatch.setattr(server, "extract_text", extract_stream)
+    text = server.retrieve_judgment_text(reference_id="synthetic-reference")
+    assert text.count("Synthetic PDF for the in-memory extraction regression test.") == 3
 
 
 def test_retrieve_judgment_text_by_id_cendoj(monkeypatch):
