@@ -1,6 +1,6 @@
 
 from datetime import datetime
-import tempfile
+from io import BytesIO
 import requests
 from pdfminer.high_level import extract_text
 from mcp.server.fastmcp import FastMCP
@@ -100,10 +100,9 @@ def _pdf_text(url: str) -> str:
     try:
         response = requests.get(url)
         response.raise_for_status()
-        with tempfile.NamedTemporaryFile(delete=True, suffix=".pdf") as tmp:
-            tmp.write(response.content)
-            tmp.flush()
-            text = extract_text(tmp.name)
+        # Avoid reopening a named temporary file while it is still open on Windows.
+        with BytesIO(response.content) as pdf:
+            text = extract_text(pdf)
         # CENDOJ serves an empty one-page template when the text of a
         # resolution is not available.
         if len(text.strip()) < MIN_TEXT_CHARS:
